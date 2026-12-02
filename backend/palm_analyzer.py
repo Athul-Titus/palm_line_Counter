@@ -18,7 +18,7 @@ class PalmNotFoundError(ValueError):
     """Raised when no hand/palm is detected in the uploaded image."""
 
 
-def _load_and_resize_rgb(image_path: str, max_dim: int = 800) -> np.ndarray:
+def _load_and_resize_rgb(image_path: str, max_dim: int = 1000) -> np.ndarray:
     """Load an image with EXIF orientation applied and resize its longest edge to max_dim."""
     with Image.open(image_path) as img:
         img = ImageOps.exif_transpose(img).convert("RGB")
@@ -87,30 +87,40 @@ def analyze_palm_image(image_path: str) -> dict:
     enhanced = clahe.apply(l_channel)
     smoothed = cv2.GaussianBlur(enhanced, (3, 3), 0)
 
-    # Sato ridge filter highlights dark, curved palm creases
-    ridges = sato(smoothed.astype(np.float32) / 255.0, sigmas=range(1, 5), black_ridges=True)
+    # Sato ridge filter across fine-to-coarse scales highlights both major and tiny creases
+    ridges = sato(
+        smoothed.astype(np.float32) / 255.0,
+        sigmas=[0.8, 1.2, 1.8, 2.6, 3.5],
+        black_ridges=True,
+    )
 
     roi_bool = palm_mask > 0
     roi_values = ridges[roi_bool]
     if roi_values.size == 0 or float(np.max(roi_values)) == 0.0:
         raise PalmNotFoundError("Could not isolate palm region. Please try a clearer photo.")
 
-    # Adaptive threshold based on ridge distribution inside the palm ROI
-    thresh = float(np.mean(roi_values) + 1.15 * np.std(roi_values))
+    # Lower adaptive threshold to capture fainter secondary and fine palm lines
+    thresh = float(np.mean(roi_values) + 0.65 * np.std(roi_values))
     binary = (ridges > thresh) & roi_bool
 
-    # Clean noise specks and bridge tiny 1-2px gaps
-    min_blob = max(20, int(palm_width * 0.12))
+    # Clean tiny skin-pore specks while preserving fine palm creases
+    min_blob = max(8, int(palm_width * 0.03))
     cleaned = remove_small_objects(binary, max_size=min_blob - 1)
     close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     closed = cv2.morphologyEx(cleaned.astype(np.uint8), cv2.MORPH_CLOSE, close_kernel) > 0
 
     skeleton = skeletonize(closed)
 
-    # Filter connected components by minimum pixel length
-    labeled = label(skeleton, connectivity=2)
-    min_line_len = max(16, int(palm_width * 0.07))
-    major_thresh = max(45, int(palm_width * 0.25))
+    # Split intersecting lines at junction points (pixels with >= 3 skeleton neighbors)
+    skel_u8 = skeleton.astype(np.uint8)
+    neighbor_kernel = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], dtype=np.uint8)
+    neighbors = cv2.filter2D(skel_u8, cv2.CV_8U, neighbor_kernel, borderType=cv2.BORDER_CONSTANT)
+    split_skeleton = skeleton & (neighbors <= 2)
+
+    # Filter connected segments by minimum pixel length
+    labeled = label(split_skeleton, connectivity=2)
+    min_line_len = max(8, int(palm_width * 0.03))
+    major_thresh = max(45, int(palm_width * 0.22))
 
     kept_mask = np.zeros_like(skeleton, dtype=np.uint8)
     major_lines = 0
