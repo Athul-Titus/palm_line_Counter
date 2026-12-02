@@ -182,7 +182,8 @@
     const stat3 = document.getElementById('stat3');
     const stat4 = document.getElementById('stat4');
 
-    let detectedLines = 52;
+    let detectedLines = 0;
+    const API_URL = window.location.port === '5000' ? '/analyze' : 'http://127.0.0.1:5000/analyze';
 
     // Random stats arrays
     const statsArr = [
@@ -230,50 +231,75 @@
       "Mysterious curve near thumb = hidden superpower: making perfect popcorn."
     ];
 
-    function cycleRandomStats(duration = 3000, interval = 600) {
+    function startScanningText(interval = 600) {
       randomStats.style.display = "block";
-      let elapsed = 0;
       let statIndex = 0;
-      const statCount = statsArr.length;
       randomStats.textContent = statsArr[statIndex];
-
-      const statInterval = setInterval(() => {
-        statIndex = (statIndex + 1) % statCount;
+      return setInterval(() => {
+        statIndex = (statIndex + 1) % statsArr.length;
         randomStats.textContent = statsArr[statIndex];
-        elapsed += interval;
-        if (elapsed >= duration) {
-          clearInterval(statInterval);
-          randomStats.style.display = "none";
-          showFinalResults();
-        }
       }, interval);
     }
 
-    function showFinalResults() {
+    function showFinalResults(data) {
       scanner.style.display = "none";
+      randomStats.style.display = "none";
       results.style.display = "block";
-      detectedLines = Math.floor(50 + Math.random() * 50); // Random between 50-99
-      lineCountSpan.textContent = detectedLines;
+      detectedLines = data.line_count;
+      lineCountSpan.textContent = `${data.line_count} (${data.major_lines} major, ${data.minor_lines} minor)`;
+      if (data.overlay_image) {
+        previewImage.src = data.overlay_image;
+      }
       stat1.textContent = "🔮 " + fateArr[Math.floor(Math.random() * fateArr.length)];
       stat2.textContent = "💼 " + careerArr[Math.floor(Math.random() * careerArr.length)];
       stat3.textContent = "❤️ " + loveArr[Math.floor(Math.random() * loveArr.length)];
       stat4.textContent = "🪄 " + powerArr[Math.floor(Math.random() * powerArr.length)];
     }
 
-    form.addEventListener('submit', (e) => {
+    function showScanError(message) {
+      scanner.style.display = "none";
+      results.style.display = "none";
+      randomStats.style.display = "block";
+      randomStats.textContent = "⚠️ " + message;
+    }
+
+    form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const file = imageUpload.files[0];
       const username = usernameInput.value.trim();
-      if (file && username) {
-        const reader = new FileReader();
-        reader.onload = function (event) {
-          previewImage.src = event.target.result;
-          imagePreviewContainer.style.display = 'block';
-          results.style.display = 'none';
-          scanner.style.display = 'block';
-          cycleRandomStats(3000, 600); // Show random stats for 3 seconds
-        };
-        reader.readAsDataURL(file);
+      if (!file || !username) return;
+
+      const reader = new FileReader();
+      reader.onload = function (event) {
+        previewImage.src = event.target.result;
+        imagePreviewContainer.style.display = 'block';
+      };
+      reader.readAsDataURL(file);
+
+      results.style.display = 'none';
+      certificate.style.display = 'none';
+      scanner.style.display = 'block';
+      const statInterval = startScanningText(600);
+
+      const formData = new FormData();
+      formData.append('image', file);
+
+      try {
+        const response = await fetch(API_URL, {
+          method: 'POST',
+          body: formData,
+        });
+        const data = await response.json();
+        clearInterval(statInterval);
+
+        if (!response.ok || data.error) {
+          showScanError(data.error || 'Failed to analyze palm image.');
+          return;
+        }
+        showFinalResults(data);
+      } catch (err) {
+        clearInterval(statInterval);
+        showScanError('Could not reach backend server. Make sure backend/app.py is running on port 5000.');
       }
     });
 
